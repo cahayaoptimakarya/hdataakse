@@ -162,13 +162,13 @@ class Tahap34Test extends TestCase
         (new Xlsx($sheet->getParent()))->save($path);
         $file = fn () => new UploadedFile($path, 'jurnal.xlsx', null, null, true);
 
-        $this->actingAs($this->user)->postJson(route('admin.keuangan.jurnal-umum.store'), ['file' => $file(), 'preview' => 1])
+        $this->actingAs($this->user)->postJson(route('admin.keuangan.jurnal-umum.store'), ['file' => $file(), 'preview' => 1, 'periode_awal' => '2026-01'])
             ->assertOk()->assertJson(['preview' => true, 'created' => 1, 'total_kredit' => 75000]);
         $this->assertSame(0, JurnalUmum::count());
         $this->assertSame(0, JurnalImportBatch::count());
 
         // Setelah pratinjau, file yang sama tetap bisa disimpan.
-        $this->actingAs($this->user)->postJson(route('admin.keuangan.jurnal-umum.store'), ['file' => $file()])->assertOk();
+        $this->actingAs($this->user)->postJson(route('admin.keuangan.jurnal-umum.store'), ['file' => $file(), 'periode_awal' => '2026-01'])->assertOk();
         $this->assertSame(1, JurnalUmum::count());
     }
 
