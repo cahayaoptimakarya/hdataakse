@@ -79,11 +79,51 @@ class JurnalImportPeriodeTest extends TestCase
         ]);
     }
 
-    public function test_periode_wajib_dipilih(): void
+    public function test_tanpa_pilihan_periode_dan_setelan_dideteksi_otomatis(): void
     {
-        $this->kirim($this->fileNovemberAmerika(), [])->assertStatus(422)->assertJsonValidationErrors('periode_awal');
+        $this->kirim($this->fileNovemberAmerika(), ['preview' => 1])
+            ->assertOk()
+            ->assertJson([
+                'preview' => true, 'created' => 4,
+                'setelan' => ['otomatis' => true, 'periode_awal' => '2026-11', 'periode_akhir' => '2026-11', 'format_tanggal' => 'mdy', 'dibalik' => 2, 'periode' => 'November 2026'],
+                'per_bulan' => [['bulan' => '2026-11', 'jumlah' => 4]],
+            ]);
+
+        $this->kirim($this->fileNovemberAmerika(), [])->assertOk()->assertJson(['created' => 4]);
+        $this->assertSame(4, JurnalUmum::whereBetween('tanggal', ['2026-11-01', '2026-11-30'])->count());
+    }
+
+    public function test_deteksi_file_indonesia_tidak_dibalik(): void
+    {
+        // Sel tanggal dari Excel Indonesia: 1 Nov dan 5 Nov tersimpan benar.
+        $this->kirim($this->upload([
+            [new \DateTime('2026-11-01'), 100_000],
+            [new \DateTime('2026-11-05'), 100_000],
+            ['20/11/2026', 100_000],
+        ]), ['preview' => 1])
+            ->assertOk()
+            ->assertJson(['created' => 3, 'setelan' => ['format_tanggal' => 'dmy', 'dibalik' => 0, 'periode' => 'November 2026']]);
+    }
+
+    public function test_deteksi_beberapa_bulan_dari_tanggal_teks(): void
+    {
+        $this->kirim($this->upload([['30/10/2026', 1], ['02/11/2026', 1], ['15/12/2026', 1]]), ['preview' => 1])
+            ->assertOk()
+            ->assertJson(['created' => 3, 'setelan' => ['periode_awal' => '2026-10', 'periode_akhir' => '2026-12']]);
+    }
+
+    public function test_periode_manual_divalidasi(): void
+    {
         $this->kirim($this->fileNovemberAmerika(), ['periode_awal' => '2026-11', 'periode_akhir' => '2026-10'])
             ->assertStatus(422)->assertJsonValidationErrors('periode_akhir');
+    }
+
+    public function test_detect_setting(): void
+    {
+        $serial = fn ($d) => ExcelDate::PHPToExcel(new \DateTime($d));
+        // Semua sel ambigu dan tidak ada teks: tidak bisa dipastikan, pakai Indonesia.
+        $this->assertSame('dmy', JurnalUmumImport::detectSetting([$serial('2026-01-11'), $serial('2026-05-11')])['format']);
+        $this->assertSame(['periode_awal' => null, 'periode_akhir' => null, 'format' => 'dmy', 'dibalik' => 0], JurnalUmumImport::detectSetting([null, '']));
     }
 
     public function test_tanggal_di_luar_periode_ditolak_dan_disarankan_setelan_amerika(): void
