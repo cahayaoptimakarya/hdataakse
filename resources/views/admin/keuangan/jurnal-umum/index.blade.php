@@ -266,9 +266,16 @@
                 $tahunIni = (int) now()->year;
                 $lalu = now()->startOfMonth()->subMonth();
             @endphp
-            <div class="row g-5 mb-10">
+            <div class="mb-4">
+                <label class="form-check form-check-sm form-check-custom form-check-solid">
+                    <input class="form-check-input" type="checkbox" id="imp_manual">
+                    <span class="form-check-label">Atur periode dan setelan tanggal secara manual</span>
+                </label>
+                <div class="form-text">Biasanya tidak perlu: periode dan setelan tanggal Excel dideteksi otomatis dari isi file, lalu ditampilkan di pratinjau.</div>
+            </div>
+            <div class="row g-5 mb-10" id="imp_manual_box" style="display:none;">
                 <div class="col-md-6">
-                    <label class="required form-label fw-bold">Periode file</label>
+                    <label class="form-label fw-bold">Periode file</label>
                     <div class="d-flex gap-2 align-items-center flex-wrap">
                         <select id="imp_bulan_awal" class="form-select form-select-solid w-auto">
                             @foreach($bulanNama as $no => $nama)
@@ -309,7 +316,7 @@
                 <ul class="text-muted fs-7 mb-0">
                     <li>Format file Excel (.xlsx/.xls), ukuran maksimal 5 MB.</li>
                     <li>Header berada di baris pertama.</li>
-                    <li><code>tanggal</code> wajib diisi dan harus masuk periode file. Paling aman berupa teks <code>dd/mm/yyyy</code> (format kolom tanggal di Excel sebagai <b>Text</b> sebelum mengetik). Sel tanggal Excel dibaca sesuai setelan di atas.</li>
+                    <li><code>tanggal</code> wajib diisi. Paling aman berupa teks <code>dd/mm/yyyy</code> (format kolom tanggal di Excel sebagai <b>Text</b> sebelum mengetik). Periode file dan setelan tanggal Excel (Indonesia/Amerika) dideteksi dari isi file; baris yang tetap di luar periode ditolak.</li>
                     <li><code>toko</code> akan dicocokkan ke tabel <code>sub_divisions</code> (kolom <code>name</code>).</li>
                     <li><code>kategori</code> akan dicocokkan ke tabel <code>sub_akun_biaya</code> (kolom <code>name</code>).</li>
                     <li><code>debet</code> dan <code>kredit</code> bernilai angka >= 0. Boleh pakai pemisah ribuan.</li>
@@ -335,6 +342,7 @@
         <div class="ui-panel mt-8" id="import_preview" style="display:none;">
             <div class="hd"><h3>Pratinjau import</h3><span class="ui-sp"></span><small>Belum ada data yang disimpan</small></div>
             <div class="p-5">
+                <div id="pv_setelan"></div>
                 <div class="ui-kpis mb-4" id="pv_kpis"></div>
                 <div class="fw-semibold fs-7 text-uppercase ui-muted mb-2">Per bulan</div>
                 <div class="table-responsive mb-5"><table class="table table-sm align-middle mb-0 no-ui"><thead><tr><th>Bulan</th><th class="text-end">Baris</th><th class="text-end">Debet</th><th class="text-end">Kredit</th></tr></thead><tbody id="pv_bulan"></tbody></table></div>
@@ -569,8 +577,21 @@
         const fmtSel = document.getElementById('imp_format_tanggal');
         const bulanAkhirSel = document.getElementById('imp_bulan_akhir');
         const tahunAkhirSel = document.getElementById('imp_tahun_akhir');
-        try { const f = localStorage.getItem('jurnal_import_format_tanggal'); if (f && fmtSel) fmtSel.value = f; } catch (e) {}
-        fmtSel?.addEventListener('change', () => { try { localStorage.setItem('jurnal_import_format_tanggal', fmtSel.value); } catch (e) {} });
+        const manualChk = document.getElementById('imp_manual');
+        manualChk?.addEventListener('change', () => { document.getElementById('imp_manual_box').style.display = manualChk.checked ? '' : 'none'; });
+        const isiManual = (st) => {
+            if (!st) return;
+            manualChk.checked = true;
+            manualChk.dispatchEvent(new Event('change'));
+            const [ta, ba] = st.periode_awal.split('-');
+            const [tb, bb] = st.periode_akhir.split('-');
+            document.getElementById('imp_bulan_awal').value = String(Number(ba));
+            document.getElementById('imp_tahun_awal').value = ta;
+            bulanAkhirSel.value = st.periode_akhir === st.periode_awal ? '' : String(Number(bb));
+            tahunAkhirSel.value = tb;
+            bulanAkhirSel.dispatchEvent(new Event('change'));
+            fmtSel.value = st.format_tanggal;
+        };
         bulanAkhirSel?.addEventListener('change', () => { tahunAkhirSel.style.display = bulanAkhirSel.value ? '' : 'none'; });
         const ym = (b, t) => `${t}-${String(b).padStart(2, '0')}`;
         const bulanLabel = (v) => { const m = String(v || '').match(/^(\d{4})-(\d{2})/); return m ? `${namaBulan[Number(m[2]) - 1]} ${m[1]}` : '–'; };
@@ -584,6 +605,23 @@
                 ['Total debet', rp(json.total_debet)],
                 ['Rentang tanggal', json.tanggal_awal ? `${tgl(json.tanggal_awal)} – ${tgl(json.tanggal_akhir)}` : '–'],
             ].map(([l, v]) => `<div class="ui-kpi"><div class="l">${l}</div><div class="v" style="font-size:17px">${esc(v)}</div></div>`).join('');
+            const st = json.setelan || {};
+            const fmtNama = st.format_tanggal === 'mdy' ? 'Amerika (bulan/hari)' : 'Indonesia (hari/bulan)';
+            const bulanList = (json.per_bulan || []).map((b) => b.bulan);
+            const idx = (v) => Number(v.slice(0, 4)) * 12 + Number(v.slice(5, 7));
+            const lompat = bulanList.some((b, i) => i > 0 && idx(b) - idx(bulanList[i - 1]) > 1);
+            document.getElementById('pv_setelan').innerHTML =
+                `<div class="alert ${lompat ? 'alert-light-warning' : 'alert-light-primary'} py-3 fs-7 mb-4">`
+                + `${st.otomatis ? 'Terdeteksi otomatis' : 'Diatur manual'}: periode <b>${esc(st.periode || json.periode || '')}</b> · setelan tanggal Excel <b>${fmtNama}</b>`
+                + (st.dibalik ? ` (${st.dibalik} sel tanggal dibaca bulan/hari)` : '')
+                + (lompat ? '<br><b>Perhatian:</b> ada bulan yang terpisah jauh dari yang lain. Cek tabel per bulan di bawah, mungkin ada tanggal yang salah ketik.' : '')
+                + `<br><a href="#" id="pv_ubah">Ubah periode atau setelan</a></div>`;
+            document.getElementById('pv_ubah')?.addEventListener('click', (ev) => {
+                ev.preventDefault();
+                isiManual(st);
+                previewEl.style.display = 'none';
+                form.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            });
             document.getElementById('pv_bulan').innerHTML = (json.per_bulan || []).map((b) =>
                 `<tr><td>${esc(bulanLabel(b.bulan))}</td><td class="text-end">${new Intl.NumberFormat('id-ID').format(b.jumlah)}</td><td class="text-end text-nowrap">${rp(b.debet)}</td><td class="text-end text-nowrap">${rp(b.kredit)}</td></tr>`).join('');
             document.getElementById('pv_toko').innerHTML = (json.per_toko || []).map((t) =>
@@ -614,9 +652,11 @@
             const formData = new FormData();
             formData.append('file', file);
             if (isPreview) formData.append('preview', '1');
-            formData.append('periode_awal', ym(document.getElementById('imp_bulan_awal').value, document.getElementById('imp_tahun_awal').value));
-            if (bulanAkhirSel?.value) formData.append('periode_akhir', ym(bulanAkhirSel.value, tahunAkhirSel.value));
-            formData.append('format_tanggal', fmtSel?.value || 'dmy');
+            if (manualChk?.checked) {
+                formData.append('periode_awal', ym(document.getElementById('imp_bulan_awal').value, document.getElementById('imp_tahun_awal').value));
+                if (bulanAkhirSel?.value) formData.append('periode_akhir', ym(bulanAkhirSel.value, tahunAkhirSel.value));
+                formData.append('format_tanggal', fmtSel?.value || 'dmy');
+            }
 
             setLoading(true);
             try {
@@ -652,6 +692,12 @@
                     });
                 }
                 if (summaryEl) summaryEl.style.display = 'flex';
+                if (json.setelan && errorsEl) {
+                    const li = document.createElement('li');
+                    li.className = 'text-muted';
+                    li.textContent = `${json.setelan.otomatis ? 'Terdeteksi otomatis' : 'Diatur manual'}: periode ${json.setelan.periode}, setelan tanggal ${json.setelan.format_tanggal === 'mdy' ? 'Amerika' : 'Indonesia'}.`;
+                    errorsEl.prepend(li);
+                }
                 if (json.saran_format_tanggal && fmtSel && typeof Swal !== 'undefined') {
                     const nama = json.saran_format_tanggal === 'mdy' ? 'Amerika (bulan/hari)' : 'Indonesia (hari/bulan)';
                     const pilih = await Swal.fire({
@@ -663,8 +709,7 @@
                         cancelButtonText: 'Tidak, lihat errornya',
                     });
                     if (pilih.isConfirmed) {
-                        fmtSel.value = json.saran_format_tanggal;
-                        fmtSel.dispatchEvent(new Event('change'));
+                        isiManual(Object.assign({}, json.setelan, { format_tanggal: json.saran_format_tanggal }));
                         setTimeout(() => form.requestSubmit(), 0);
                         return;
                     }

@@ -120,18 +120,41 @@ class JurnalUmumImportController extends Controller
     {
         $request->validate([
             'file' => ['required', 'file', 'mimes:xlsx,xls', 'max:5120'],
-            'periode_awal' => ['required', 'date_format:Y-m'],
+            'periode_awal' => ['nullable', 'date_format:Y-m'],
             'periode_akhir' => ['nullable', 'date_format:Y-m', 'after_or_equal:periode_awal'],
             'format_tanggal' => ['nullable', 'in:'.JurnalUmumImport::FORMAT_INDONESIA.','.JurnalUmumImport::FORMAT_AMERIKA],
         ], [
-            'periode_awal.required' => 'Pilih periode file (bulan transaksi di file ini).',
             'periode_akhir.after_or_equal' => 'Bulan akhir periode tidak boleh sebelum bulan awal.',
         ]);
-        $periodeAwal = $request->input('periode_awal');
-        $periodeAkhir = $request->input('periode_akhir') ?: $periodeAwal;
-        $formatTanggal = $request->input('format_tanggal') ?: JurnalUmumImport::FORMAT_INDONESIA;
-
         $file = $request->file('file');
+
+        // Periode dan setelan tanggal dideteksi dari isi file, kecuali diatur manual.
+        $deteksi = null;
+        if ($request->filled('periode_awal')) {
+            $periodeAwal = $request->input('periode_awal');
+            $periodeAkhir = $request->input('periode_akhir') ?: $periodeAwal;
+            $formatTanggal = $request->input('format_tanggal') ?: JurnalUmumImport::FORMAT_INDONESIA;
+        } else {
+            try {
+                $deteksi = JurnalUmumImport::detectSetting($this->kolomTanggal($file));
+            } catch (\Throwable $e) {
+                return response()->json(['message' => 'File tidak bisa dibaca: '.$e->getMessage()], 422);
+            }
+            if ($deteksi['periode_awal'] === null) {
+                return response()->json(['message' => 'Tidak ada tanggal yang bisa dibaca di kolom tanggal. Pastikan header baris pertama berisi: tanggal, keterangan, toko, kategori, debet, kredit.'], 422);
+            }
+            $periodeAwal = $deteksi['periode_awal'];
+            $periodeAkhir = $deteksi['periode_akhir'];
+            $formatTanggal = $request->input('format_tanggal') ?: $deteksi['format'];
+        }
+        $setelan = [
+            'periode_awal' => $periodeAwal,
+            'periode_akhir' => $periodeAkhir,
+            'format_tanggal' => $formatTanggal,
+            'otomatis' => $deteksi !== null,
+            'dibalik' => $deteksi['dibalik'] ?? null,
+        ];
+
         $fileName = $file->getClientOriginalName();
         // Pratinjau: import dijalankan penuh lalu di-rollback, tidak ada yang tersimpan atau tercatat.
         $preview = $request->boolean('preview');
@@ -197,6 +220,7 @@ class JurnalUmumImportController extends Controller
                     'error_file_url' => $errorPath ? Storage::disk('public')->url($errorPath) : null,
                     'out_of_period' => $import->outOfPeriod,
                     'saran_format_tanggal' => $import->saranFormatTanggal(),
+                    'setelan' => $setelan + ['periode' => $import->periodeLabel()],
                     'all_failed' => true,
                     'preview' => $preview,
                     'batch' => $failed?->kode(),
@@ -239,6 +263,7 @@ class JurnalUmumImportController extends Controller
                     'per_toko' => $perToko,
                     'per_bulan' => array_values($perBulan),
                     'periode' => $import->periodeLabel(),
+                    'setelan' => $setelan + ['periode' => $import->periodeLabel()],
                 ]);
             }
 
@@ -271,6 +296,14 @@ class JurnalUmumImportController extends Controller
             DB::rollBack();
             return response()->json(['message' => 'Gagal import: '.$e->getMessage()], 500);
         }
+    }
+
+    /** Nilai mentah kolom tanggal di sheet pertama (untuk deteksi periode dan setelan tanggal). */
+    private function kolomTanggal(\Illuminate\Http\UploadedFile $file): array
+    {
+        $sheets = Excel::toArray(new class implements \Maatwebsite\Excel\Concerns\WithHeadingRow {}, $file);
+
+        return array_column($sheets[0] ?? [], 'tanggal');
     }
 
     private function storeErrorFile(array $errorRows): ?string

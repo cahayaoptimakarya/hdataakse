@@ -276,6 +276,66 @@ class JurnalUmumImport implements OnEachRow, WithHeadingRow, SkipsEmptyRows, Wit
         return sprintf('%04d-%02d-%02d', $year, $month, $day);
     }
 
+    /**
+     * Tentukan periode file dan setelan tanggal Excel dari isi kolom tanggal.
+     *
+     * - Tanggal yang pasti: teks (selalu dd/mm/yyyy) dan sel tanggal Excel yang tidak mungkin
+     *   tertukar (hari di atas 12, atau hari = bulan). Periode = bulan pertama s/d bulan terakhir
+     *   dari tanggal-tanggal ini.
+     * - Sel tanggal Excel lainnya bisa dibaca dua cara. Dipilih setelan (Indonesia/Amerika) yang
+     *   membuat lebih banyak sel masuk periode; bila sama banyak, dipakai Indonesia.
+     *
+     * @param  array<int, mixed>  $values  nilai mentah kolom tanggal
+     * @return array{periode_awal: ?string, periode_akhir: ?string, format: string, dibalik: int}
+     */
+    public static function detectSetting(array $values): array
+    {
+        $pasti = [];
+        $ragu = [];   // [dmy, mdy]
+        foreach ($values as $v) {
+            if ($v === null || (is_string($v) && trim($v) === '')) {
+                continue;
+            }
+            $isCell = $v instanceof \DateTimeInterface || is_int($v) || is_float($v)
+                || (is_string($v) && preg_match('/^\d+(\.\d+)?$/', trim($v)));
+            $dmy = self::parseDate($v, self::FORMAT_INDONESIA);
+            if ($dmy === null) {
+                continue;
+            }
+            if (!$isCell) {
+                $pasti[] = $dmy;
+                continue;
+            }
+            $mdy = self::parseDate($v, self::FORMAT_AMERIKA);
+            if ($mdy === $dmy) {
+                $pasti[] = $dmy;
+            } else {
+                $ragu[] = [$dmy, $mdy];
+            }
+        }
+
+        $bulan = fn (string $ymd) => substr($ymd, 0, 7);
+        $dasar = $pasti ?: array_column($ragu, 0);
+        if (!$dasar) {
+            return ['periode_awal' => null, 'periode_akhir' => null, 'format' => self::FORMAT_INDONESIA, 'dibalik' => 0];
+        }
+        $months = array_map($bulan, $dasar);
+        $awal = min($months);
+        $akhir = max($months);
+        $masuk = fn (string $ymd) => $bulan($ymd) >= $awal && $bulan($ymd) <= $akhir;
+
+        $skorDmy = count(array_filter($ragu, fn ($r) => $masuk($r[0])));
+        $skorMdy = count(array_filter($ragu, fn ($r) => $masuk($r[1])));
+        $format = $pasti && $skorMdy > $skorDmy ? self::FORMAT_AMERIKA : self::FORMAT_INDONESIA;
+
+        return [
+            'periode_awal' => $awal,
+            'periode_akhir' => $akhir,
+            'format' => $format,
+            'dibalik' => $format === self::FORMAT_AMERIKA ? count($ragu) : 0,
+        ];
+    }
+
     /** Balik hari dan bulan untuk sel tanggal dari Excel bersetelan Amerika (bila memungkinkan). */
     private static function fromExcelSetting(string $ymd, string $format): string
     {
