@@ -35,8 +35,28 @@ class JurnalUmumImport implements OnEachRow, WithHeadingRow, SkipsEmptyRows, Wit
     private array $pendingRows = [];
     private array $headingColumnMap = [];
 
-    public function __construct(private ?int $batchId = null)
-    {
+    /** Jumlah baris yang tanggalnya di luar periode. */
+    public int $outOfPeriod = 0;
+    /** Apakah semua baris masuk periode bila memakai setelan tanggal yang lain. */
+    private bool $altFitsAll = true;
+
+    public const FORMAT_INDONESIA = 'dmy';
+    public const FORMAT_AMERIKA = 'mdy';
+
+    /**
+     * @param  string|null  $periodeAwal   bulan pertama yang dicakup file (Y-m); null = tanpa cek periode
+     * @param  string|null  $periodeAkhir  bulan terakhir (Y-m); null = sama dengan awal
+     * @param  string  $formatTanggal  setelan tanggal Excel pembuat file untuk sel tanggal Excel:
+     *                                 dmy (Indonesia, hari/bulan) atau mdy (Amerika, bulan/hari).
+     *                                 Tanggal berupa teks selalu dibaca dd/mm/yyyy.
+     */
+    public function __construct(
+        private ?int $batchId = null,
+        private ?string $periodeAwal = null,
+        private ?string $periodeAkhir = null,
+        private string $formatTanggal = self::FORMAT_INDONESIA,
+    ) {
+        $this->periodeAkhir ??= $this->periodeAwal;
         $this->validSubDivisi = SubDivision::pluck('id', 'name')
             ->mapWithKeys(fn ($id, $name) => [self::normalizeName($name) => $id]);
         $this->validSubAkun = SubAkunBiaya::pluck('id', 'name')
@@ -61,13 +81,28 @@ class JurnalUmumImport implements OnEachRow, WithHeadingRow, SkipsEmptyRows, Wit
             return;
         }
 
-        $tanggal = $this->parseDate($tanggalRaw);
+        $tanggal = self::parseDate($tanggalRaw, $this->formatTanggal);
         if ($tanggal === null) {
             $message = $this->isBlank($tanggalRaw) ? 'tanggal wajib diisi' : 'tanggal tidak valid';
             $this->errors[] = "Baris {$rowIndex}: {$message}";
             $this->addErrorRow($row, $data, $message, $rowIndex);
             $this->skipped++;
             return;
+        }
+
+        if ($this->periodeAwal !== null) {
+            $alt = self::parseDate($tanggalRaw, $this->formatTanggal === self::FORMAT_AMERIKA ? self::FORMAT_INDONESIA : self::FORMAT_AMERIKA);
+            if (!$this->inPeriode($alt)) {
+                $this->altFitsAll = false;
+            }
+            if (!$this->inPeriode($tanggal)) {
+                $this->outOfPeriod++;
+                $message = 'tanggal '.self::displayDate($tanggal).' di luar periode '.$this->periodeLabel();
+                $this->errors[] = "Baris {$rowIndex}: {$message}";
+                $this->addErrorRow($row, $data, $message, $rowIndex);
+                $this->skipped++;
+                return;
+            }
         }
 
         $subDivisiId = $this->validSubDivisi->get(self::normalizeName($toko));
@@ -118,6 +153,46 @@ class JurnalUmumImport implements OnEachRow, WithHeadingRow, SkipsEmptyRows, Wit
         ];
     }
 
+    private function inPeriode(?string $tanggal): bool
+    {
+        if ($tanggal === null || $this->periodeAwal === null) {
+            return $this->periodeAwal === null;
+        }
+        $bulan = substr($tanggal, 0, 7);
+
+        return $bulan >= $this->periodeAwal && $bulan <= $this->periodeAkhir;
+    }
+
+    public function periodeLabel(): string
+    {
+        $label = fn (string $ym) => \App\Support\Periode::NAMA_BULAN[(int) substr($ym, 5, 2)].' '.substr($ym, 0, 4);
+        if ($this->periodeAwal === null) {
+            return '';
+        }
+
+        return $this->periodeAwal === $this->periodeAkhir
+            ? $label($this->periodeAwal)
+            : $label($this->periodeAwal).' – '.$label($this->periodeAkhir);
+    }
+
+    /**
+     * Setelan tanggal lain yang membuat semua baris masuk periode, bila setelan sekarang
+     * membuat sebagian baris keluar periode. Null bila tidak ada saran.
+     */
+    public function saranFormatTanggal(): ?string
+    {
+        if ($this->outOfPeriod === 0 || !$this->altFitsAll) {
+            return null;
+        }
+
+        return $this->formatTanggal === self::FORMAT_AMERIKA ? self::FORMAT_INDONESIA : self::FORMAT_AMERIKA;
+    }
+
+    private static function displayDate(string $ymd): string
+    {
+        return substr($ymd, 8, 2).'/'.substr($ymd, 5, 2).'/'.substr($ymd, 0, 4);
+    }
+
     protected function validateHeaders(array $row): void
     {
         if ($this->headerChecked) {
@@ -149,15 +224,20 @@ class JurnalUmumImport implements OnEachRow, WithHeadingRow, SkipsEmptyRows, Wit
      * Ubah nilai tanggal dari Excel menjadi format Y-m-d.
      * Menerima sel tanggal Excel (serial number) dan teks
      * dd/mm/yyyy, dd-mm-yyyy, dd.mm.yyyy, atau yyyy-mm-dd.
+     *
+     * Sel tanggal Excel sudah diubah Excel menjadi tanggal saat diketik, mengikuti setelan
+     * komputer pembuat file. Dengan setelan Amerika (mdy), "01/11/2026" tersimpan sebagai
+     * 11 Januari; tanggal seperti itu dibalik kembali menjadi 1 November.
+     * Teks selalu dibaca hari/bulan.
      */
-    public static function parseDate($value): ?string
+    public static function parseDate($value, string $format = self::FORMAT_INDONESIA): ?string
     {
         if ($value === null) {
             return null;
         }
 
         if ($value instanceof \DateTimeInterface) {
-            return $value->format('Y-m-d');
+            return self::fromExcelSetting($value->format('Y-m-d'), $format);
         }
 
         if (is_int($value) || is_float($value) || (is_string($value) && preg_match('/^\d+(\.\d+)?$/', trim($value)))) {
@@ -167,7 +247,7 @@ class JurnalUmumImport implements OnEachRow, WithHeadingRow, SkipsEmptyRows, Wit
                 return null;
             }
             try {
-                return ExcelDate::excelToDateTimeObject($serial)->format('Y-m-d');
+                return self::fromExcelSetting(ExcelDate::excelToDateTimeObject($serial)->format('Y-m-d'), $format);
             } catch (\Throwable) {
                 return null;
             }
@@ -194,6 +274,22 @@ class JurnalUmumImport implements OnEachRow, WithHeadingRow, SkipsEmptyRows, Wit
         }
 
         return sprintf('%04d-%02d-%02d', $year, $month, $day);
+    }
+
+    /** Balik hari dan bulan untuk sel tanggal dari Excel bersetelan Amerika (bila memungkinkan). */
+    private static function fromExcelSetting(string $ymd, string $format): string
+    {
+        if ($format !== self::FORMAT_AMERIKA) {
+            return $ymd;
+        }
+        [$y, $m, $d] = array_map('intval', explode('-', $ymd));
+        // Excel Amerika membaca "hh/bb" sebagai bulan/hari, jadi hari tersimpan = bulan sebenarnya.
+        // Hari di atas 12 berarti teks itu tidak mungkin tertukar.
+        if ($d > 12) {
+            return $ymd;
+        }
+
+        return sprintf('%04d-%02d-%02d', $y, $d, $m);
     }
 
     protected function addErrorRow(Row $row, array $data, string $message, int $rowIndex): void
@@ -261,6 +357,10 @@ class JurnalUmumImport implements OnEachRow, WithHeadingRow, SkipsEmptyRows, Wit
 
         $value = str_replace([' ', "\xc2\xa0"], '', (string) $value);
         if ($value === '') return 0.0;
+        // Buang awalan "Rp" dan akhiran ",-" / ".-" yang lazim di penulisan Rupiah.
+        $value = preg_replace('/^(-?)rp\.?/i', '$1', $value);
+        $value = preg_replace('/[,.]-$/', '', $value);
+        if ($value === '') return null;
 
         $hasComma = str_contains($value, ',');
         $hasDot = str_contains($value, '.');
@@ -268,8 +368,9 @@ class JurnalUmumImport implements OnEachRow, WithHeadingRow, SkipsEmptyRows, Wit
         if ($hasDot && !$hasComma && preg_match('/^-?\d{1,3}(\.\d{3})+$/', $value)) {
             // Format Indonesia dengan pemisah ribuan titik, mis. 1.500.000 atau 1.500.
             $value = str_replace('.', '', $value);
-        } elseif ($hasComma && !$hasDot && preg_match('/^-?\d{1,3}(,\d{3}){2,}$/', $value)) {
-            // Pemisah ribuan koma lebih dari satu, mis. 1,500,000.
+        } elseif ($hasComma && !$hasDot && preg_match('/^-?\d{1,3}(,\d{3})+$/', $value)) {
+            // Pemisah ribuan koma, mis. 15,000 atau 1,500,000. Nominal Rupiah tidak pernah
+            // punya tiga angka desimal, jadi koma + tepat 3 angka dibaca sebagai ribuan.
             $value = str_replace(',', '', $value);
         } elseif ($hasComma && $hasDot) {
             $lastComma = strrpos($value, ',');

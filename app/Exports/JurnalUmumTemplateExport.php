@@ -6,7 +6,7 @@ use Maatwebsite\Excel\Concerns\FromArray;
 use Maatwebsite\Excel\Concerns\ShouldAutoSize;
 use Maatwebsite\Excel\Concerns\WithColumnFormatting;
 use Maatwebsite\Excel\Concerns\WithHeadings;
-use PhpOffice\PhpSpreadsheet\Shared\Date as ExcelDate;
+use PhpOffice\PhpSpreadsheet\Style\NumberFormat;
 
 class JurnalUmumTemplateExport implements FromArray, WithHeadings, WithColumnFormatting, ShouldAutoSize
 {
@@ -19,7 +19,8 @@ class JurnalUmumTemplateExport implements FromArray, WithHeadings, WithColumnFor
     {
         return [
             [
-                ExcelDate::PHPToExcel(now()->startOfDay()),
+                // Teks dd/mm/yyyy, bukan sel tanggal, agar Excel tidak membalik hari dan bulan.
+                now()->format('d/m/Y'),
                 'Contoh keterangan',
                 'Nama Toko',
                 'Nama Kategori',
@@ -32,7 +33,8 @@ class JurnalUmumTemplateExport implements FromArray, WithHeadings, WithColumnFor
     public function columnFormats(): array
     {
         return [
-            'A' => 'dd/mm/yyyy',
+            // Kolom tanggal berformat Text: yang diketik pengguna tetap seperti apa adanya.
+            'A1:A5000' => NumberFormat::FORMAT_TEXT,
         ];
     }
 }

@@ -56,7 +56,7 @@ class JurnalImportBatchTest extends TestCase
 
     private function import(UploadedFile $file)
     {
-        return $this->actingAs($this->user)->postJson(route('admin.keuangan.jurnal-umum.store'), ['file' => $file]);
+        return $this->actingAs($this->user)->postJson(route('admin.keuangan.jurnal-umum.store'), ['file' => $file, 'periode_awal' => '2026-01', 'periode_akhir' => '2026-12']);
     }
 
     public function test_successful_import_is_recorded_as_batch(): void

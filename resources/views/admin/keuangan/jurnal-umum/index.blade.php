@@ -261,12 +261,55 @@
                     <a href="{{ route('admin.keuangan.jurnal-umum.template') }}" class="ms-1">Download template</a>
                 </div>
             </div>
+            @php
+                $bulanNama = \App\Support\Periode::NAMA_BULAN;
+                $tahunIni = (int) now()->year;
+                $lalu = now()->startOfMonth()->subMonth();
+            @endphp
+            <div class="row g-5 mb-10">
+                <div class="col-md-6">
+                    <label class="required form-label fw-bold">Periode file</label>
+                    <div class="d-flex gap-2 align-items-center flex-wrap">
+                        <select id="imp_bulan_awal" class="form-select form-select-solid w-auto">
+                            @foreach($bulanNama as $no => $nama)
+                                <option value="{{ $no }}" @selected($no === $lalu->month)>{{ $nama }}</option>
+                            @endforeach
+                        </select>
+                        <select id="imp_tahun_awal" class="form-select form-select-solid w-auto">
+                            @foreach(range($tahunIni + 1, $tahunIni - 5) as $th)
+                                <option value="{{ $th }}" @selected($th === $lalu->year)>{{ $th }}</option>
+                            @endforeach
+                        </select>
+                        <span class="ui-muted">s/d</span>
+                        <select id="imp_bulan_akhir" class="form-select form-select-solid w-auto">
+                            <option value="">(bulan yang sama)</option>
+                            @foreach($bulanNama as $no => $nama)
+                                <option value="{{ $no }}">{{ $nama }}</option>
+                            @endforeach
+                        </select>
+                        <select id="imp_tahun_akhir" class="form-select form-select-solid w-auto" style="display:none;">
+                            @foreach(range($tahunIni + 1, $tahunIni - 5) as $th)
+                                <option value="{{ $th }}" @selected($th === $lalu->year)>{{ $th }}</option>
+                            @endforeach
+                        </select>
+                    </div>
+                    <div class="form-text">Bulan transaksi yang ada di file ini. Baris dengan tanggal di luar periode akan ditolak.</div>
+                </div>
+                <div class="col-md-6">
+                    <label for="imp_format_tanggal" class="form-label fw-bold">Setelan tanggal Excel pembuat file</label>
+                    <select id="imp_format_tanggal" class="form-select form-select-solid">
+                        <option value="dmy">Indonesia (hari/bulan), mis. 01/11/2026 = 1 November</option>
+                        <option value="mdy">Amerika (bulan/hari), mis. 01/11/2026 = 11 Januari</option>
+                    </select>
+                    <div class="form-text">Hanya berlaku untuk sel berformat tanggal Excel. Tanggal berupa teks selalu dibaca dd/mm/yyyy.</div>
+                </div>
+            </div>
             <div class="mb-10">
                 <div class="fw-bold mb-2">Syarat Import</div>
                 <ul class="text-muted fs-7 mb-0">
                     <li>Format file Excel (.xlsx/.xls), ukuran maksimal 5 MB.</li>
                     <li>Header berada di baris pertama.</li>
-                    <li><code>tanggal</code> wajib diisi. Boleh berupa sel tanggal Excel, atau teks <code>dd/mm/yyyy</code> (mis. 21/11/2026) atau <code>yyyy-mm-dd</code> (mis. 2026-11-21).</li>
+                    <li><code>tanggal</code> wajib diisi dan harus masuk periode file. Paling aman berupa teks <code>dd/mm/yyyy</code> (format kolom tanggal di Excel sebagai <b>Text</b> sebelum mengetik). Sel tanggal Excel dibaca sesuai setelan di atas.</li>
                     <li><code>toko</code> akan dicocokkan ke tabel <code>sub_divisions</code> (kolom <code>name</code>).</li>
                     <li><code>kategori</code> akan dicocokkan ke tabel <code>sub_akun_biaya</code> (kolom <code>name</code>).</li>
                     <li><code>debet</code> dan <code>kredit</code> bernilai angka >= 0. Boleh pakai pemisah ribuan.</li>
@@ -293,6 +336,8 @@
             <div class="hd"><h3>Pratinjau import</h3><span class="ui-sp"></span><small>Belum ada data yang disimpan</small></div>
             <div class="p-5">
                 <div class="ui-kpis mb-4" id="pv_kpis"></div>
+                <div class="fw-semibold fs-7 text-uppercase ui-muted mb-2">Per bulan</div>
+                <div class="table-responsive mb-5"><table class="table table-sm align-middle mb-0 no-ui"><thead><tr><th>Bulan</th><th class="text-end">Baris</th><th class="text-end">Debet</th><th class="text-end">Kredit</th></tr></thead><tbody id="pv_bulan"></tbody></table></div>
                 <div class="row g-4">
                     <div class="col-lg-4"><div class="fw-semibold fs-7 text-uppercase ui-muted mb-2">Per toko</div><div id="pv_toko"></div></div>
                     <div class="col-lg-8"><div class="fw-semibold fs-7 text-uppercase ui-muted mb-2">Contoh baris (10 pertama)</div>
@@ -520,6 +565,15 @@
         const rp = (v) => 'Rp ' + new Intl.NumberFormat('id-ID', { maximumFractionDigits: 0 }).format(Number(v || 0));
         const tgl = (v) => { const m = String(v || '').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? `${m[3]}/${m[2]}/${m[1]}` : '–'; };
         let saveForReal = false;
+        const namaBulan = @json(array_values(\App\Support\Periode::NAMA_BULAN));
+        const fmtSel = document.getElementById('imp_format_tanggal');
+        const bulanAkhirSel = document.getElementById('imp_bulan_akhir');
+        const tahunAkhirSel = document.getElementById('imp_tahun_akhir');
+        try { const f = localStorage.getItem('jurnal_import_format_tanggal'); if (f && fmtSel) fmtSel.value = f; } catch (e) {}
+        fmtSel?.addEventListener('change', () => { try { localStorage.setItem('jurnal_import_format_tanggal', fmtSel.value); } catch (e) {} });
+        bulanAkhirSel?.addEventListener('change', () => { tahunAkhirSel.style.display = bulanAkhirSel.value ? '' : 'none'; });
+        const ym = (b, t) => `${t}-${String(b).padStart(2, '0')}`;
+        const bulanLabel = (v) => { const m = String(v || '').match(/^(\d{4})-(\d{2})/); return m ? `${namaBulan[Number(m[2]) - 1]} ${m[1]}` : '–'; };
         fileInput?.addEventListener('change', () => { if (previewEl) previewEl.style.display = 'none'; });
         document.getElementById('pv_cancel')?.addEventListener('click', () => { previewEl.style.display = 'none'; if (fileInput) fileInput.value = ''; });
         document.getElementById('pv_save')?.addEventListener('click', () => { saveForReal = true; form.requestSubmit(); });
@@ -530,6 +584,8 @@
                 ['Total debet', rp(json.total_debet)],
                 ['Rentang tanggal', json.tanggal_awal ? `${tgl(json.tanggal_awal)} – ${tgl(json.tanggal_akhir)}` : '–'],
             ].map(([l, v]) => `<div class="ui-kpi"><div class="l">${l}</div><div class="v" style="font-size:17px">${esc(v)}</div></div>`).join('');
+            document.getElementById('pv_bulan').innerHTML = (json.per_bulan || []).map((b) =>
+                `<tr><td>${esc(bulanLabel(b.bulan))}</td><td class="text-end">${new Intl.NumberFormat('id-ID').format(b.jumlah)}</td><td class="text-end text-nowrap">${rp(b.debet)}</td><td class="text-end text-nowrap">${rp(b.kredit)}</td></tr>`).join('');
             document.getElementById('pv_toko').innerHTML = (json.per_toko || []).map((t) =>
                 `<div class="d-flex justify-content-between py-1 border-bottom"><span>${esc(t.name)} <span class="ui-muted fs-8">${t.jumlah} baris</span></span><span>${rp(t.total)}</span></div>`).join('');
             document.getElementById('pv_rows').innerHTML = (json.sample || []).map((r) =>
@@ -558,6 +614,9 @@
             const formData = new FormData();
             formData.append('file', file);
             if (isPreview) formData.append('preview', '1');
+            formData.append('periode_awal', ym(document.getElementById('imp_bulan_awal').value, document.getElementById('imp_tahun_awal').value));
+            if (bulanAkhirSel?.value) formData.append('periode_akhir', ym(bulanAkhirSel.value, tahunAkhirSel.value));
+            formData.append('format_tanggal', fmtSel?.value || 'dmy');
 
             setLoading(true);
             try {
@@ -593,6 +652,23 @@
                     });
                 }
                 if (summaryEl) summaryEl.style.display = 'flex';
+                if (json.saran_format_tanggal && fmtSel && typeof Swal !== 'undefined') {
+                    const nama = json.saran_format_tanggal === 'mdy' ? 'Amerika (bulan/hari)' : 'Indonesia (hari/bulan)';
+                    const pilih = await Swal.fire({
+                        title: 'Tanggal di luar periode',
+                        html: `${json.out_of_period} baris bertanggal di luar periode. Bila file ini dibaca dengan setelan tanggal <b>${nama}</b>, semua baris masuk periode.<br><br>Biasanya ini terjadi karena Excel di komputer pembuat file memakai setelan ${nama}.`,
+                        icon: 'question',
+                        showCancelButton: true,
+                        confirmButtonText: `Pakai setelan ${nama.split(' ')[0]} dan cek ulang`,
+                        cancelButtonText: 'Tidak, lihat errornya',
+                    });
+                    if (pilih.isConfirmed) {
+                        fmtSel.value = json.saran_format_tanggal;
+                        fmtSel.dispatchEvent(new Event('change'));
+                        setTimeout(() => form.requestSubmit(), 0);
+                        return;
+                    }
+                }
                 if (json.error_file_url && errorFileWrapper && errorFileLink) {
                     errorFileLink.href = json.error_file_url;
                     errorFileWrapper.style.display = 'block';

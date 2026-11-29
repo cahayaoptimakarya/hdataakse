@@ -120,7 +120,16 @@ class JurnalUmumImportController extends Controller
     {
         $request->validate([
             'file' => ['required', 'file', 'mimes:xlsx,xls', 'max:5120'],
+            'periode_awal' => ['required', 'date_format:Y-m'],
+            'periode_akhir' => ['nullable', 'date_format:Y-m', 'after_or_equal:periode_awal'],
+            'format_tanggal' => ['nullable', 'in:'.JurnalUmumImport::FORMAT_INDONESIA.','.JurnalUmumImport::FORMAT_AMERIKA],
+        ], [
+            'periode_awal.required' => 'Pilih periode file (bulan transaksi di file ini).',
+            'periode_akhir.after_or_equal' => 'Bulan akhir periode tidak boleh sebelum bulan awal.',
         ]);
+        $periodeAwal = $request->input('periode_awal');
+        $periodeAkhir = $request->input('periode_akhir') ?: $periodeAwal;
+        $formatTanggal = $request->input('format_tanggal') ?: JurnalUmumImport::FORMAT_INDONESIA;
 
         $file = $request->file('file');
         $fileName = $file->getClientOriginalName();
@@ -155,7 +164,7 @@ class JurnalUmumImportController extends Controller
                 'status' => JurnalImportBatch::STATUS_BERHASIL,
             ]);
 
-            $import = new JurnalUmumImport($batch->id);
+            $import = new JurnalUmumImport($batch->id, $periodeAwal, $periodeAkhir, $formatTanggal);
             Excel::import($import, $file);
 
             $allFailed = $import->created === 0
@@ -186,6 +195,8 @@ class JurnalUmumImportController extends Controller
                     'duplicates' => $import->duplicateCount,
                     'errors' => array_slice($import->errors, 0, 20),
                     'error_file_url' => $errorPath ? Storage::disk('public')->url($errorPath) : null,
+                    'out_of_period' => $import->outOfPeriod,
+                    'saran_format_tanggal' => $import->saranFormatTanggal(),
                     'all_failed' => true,
                     'preview' => $preview,
                     'batch' => $failed?->kode(),
@@ -204,6 +215,16 @@ class JurnalUmumImportController extends Controller
                     ->where('ju.import_batch_id', $batch->id)
                     ->groupBy('sd.name')->orderByDesc('total')->limit(8)
                     ->get(['sd.name', DB::raw('COUNT(*) as jumlah'), DB::raw('SUM(ju.kredit) as total')]);
+                $perBulan = [];
+                foreach (DB::table('jurnal_umum')->where('import_batch_id', $batch->id)
+                    ->groupBy('tanggal')->get(['tanggal', DB::raw('COUNT(*) as jumlah'), DB::raw('SUM(debet) as debet'), DB::raw('SUM(kredit) as kredit')]) as $r) {
+                    $bulan = substr((string) $r->tanggal, 0, 7);
+                    $perBulan[$bulan] ??= ['bulan' => $bulan, 'jumlah' => 0, 'debet' => 0.0, 'kredit' => 0.0];
+                    $perBulan[$bulan]['jumlah'] += (int) $r->jumlah;
+                    $perBulan[$bulan]['debet'] += (float) $r->debet;
+                    $perBulan[$bulan]['kredit'] += (float) $r->kredit;
+                }
+                ksort($perBulan);
                 DB::rollBack();
 
                 return response()->json([
@@ -216,6 +237,8 @@ class JurnalUmumImportController extends Controller
                     'tanggal_akhir' => $import->tanggalAkhir,
                     'sample' => $sample,
                     'per_toko' => $perToko,
+                    'per_bulan' => array_values($perBulan),
+                    'periode' => $import->periodeLabel(),
                 ]);
             }
 
@@ -226,7 +249,8 @@ class JurnalUmumImportController extends Controller
                 'tanggal_awal' => $import->tanggalAwal,
                 'tanggal_akhir' => $import->tanggalAkhir,
             ]);
-            Audit::log('import', 'Import jurnal', $batch->id, "Import {$batch->kode()} ({$fileName}): {$import->created} baris");
+            Audit::log('import', 'Import jurnal', $batch->id, "Import {$batch->kode()} ({$fileName}): {$import->created} baris, periode "
+                .$import->periodeLabel().($formatTanggal === JurnalUmumImport::FORMAT_AMERIKA ? ', tanggal Excel setelan Amerika' : ''));
             DB::commit();
 
             return response()->json([
